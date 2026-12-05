@@ -1,0 +1,7 @@
+venv/
+__pycache__/
+*.py[cod]
+.vscode/
+spark-warehouse/
+derby.log
+.DS_Store

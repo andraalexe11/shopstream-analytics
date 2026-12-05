@@ -1,0 +1,9 @@
+kafka-python-ng
+faker
+pyspark
+redis
+streamlit
+pandas
+plotly
+s3fs
+pyarrow

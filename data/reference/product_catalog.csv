@@ -1,0 +1,11 @@
+product_id,product_name,category,brand,base_cost,retail_price,inventory_limit
+prod_101,UltraBook Pro 14,Laptops,Lenovo,720.00,999.99,80
+prod_102,ErgoMouse Wireless,Accessories,Logitech,28.00,59.99,400
+prod_103,SmartWatch Fit X,Wearables,Garmin,140.00,229.99,150
+prod_104,USB-C Docking Station,Accessories,Anker,45.00,89.99,300
+prod_105,OLED Gaming Monitor 32,Displays,Samsung,480.00,699.99,60
+prod_106,Portable SSD 2TB,Storage,SanDisk,95.00,159.99,220
+prod_107,Studio Condenser Mic,Audio,Blue,65.00,119.99,180
+prod_108,Wireless Noise-Cancelling Headphones,Audio,Sony,180.00,249.99,500
+prod_109,Mechanical Gaming Keyboard,Accessories,Logitech,75.00,129.99,250
+prod_110,4K Ultra HD Monitor 27,Displays,LG,220.00,329.99,120
