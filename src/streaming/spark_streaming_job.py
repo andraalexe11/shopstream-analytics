@@ -167,6 +167,7 @@ def main():
 
     (
         parsed_stream.writeStream
+        .queryName("speed_layer_to_redis")  # the name shown in the Spark UI
         .foreachBatch(write_speed_metrics_to_redis)
         .trigger(processingTime="2 seconds")
         .option("checkpointLocation", f"{CHECKPOINT_DIR}/speed_v2")
@@ -182,6 +183,7 @@ def main():
 
     (
         lake_df.writeStream
+        .queryName("raw_events_to_minio")  # the name shown in the Spark UI
         .format("parquet")
         .option("path", "s3a://shopstream-raw/events_v2")
         .option("checkpointLocation", f"{CHECKPOINT_DIR}/lake_v2")
