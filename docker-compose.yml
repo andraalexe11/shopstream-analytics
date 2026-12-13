@@ -77,6 +77,42 @@ services:
           --topic clickstream-events --partitions 4 --replication-factor 1
         echo "Topic clickstream-events is ready."
 
+  # ---- Monitoring ----
+
+  # Web UI for Kafka: topics, partitions, live messages and consumer lag.
+  kafka-ui:
+    image: kafbat/kafka-ui:latest
+    container_name: shopstream-kafka-ui
+    ports:
+      - "8085:8080" # 8080 on the host is often taken by other tools
+    environment:
+      KAFKA_CLUSTERS_0_NAME: shopstream
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+    depends_on:
+      - kafka
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # Web UI for Redis: live counters, sliding-window buckets and bot alerts, pre-connected to our Redis.
+  redisinsight:
+    image: redis/redisinsight:latest
+    container_name: shopstream-redisinsight
+    ports:
+      - "5540:5540"
+    environment:
+      RI_REDIS_HOST: redis
+      RI_REDIS_PORT: "6379"
+      RI_REDIS_ALIAS: shopstream
+      RI_ACCEPT_TERMS_AND_CONDITIONS: "true"
+    depends_on:
+      - redis
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
   # ---- Pipeline programs: all built from the Dockerfile; each container runs one of them. ----
 
   producer:

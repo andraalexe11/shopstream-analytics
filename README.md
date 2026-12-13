@@ -19,6 +19,7 @@ This one command starts the infrastructure **and** all four pipeline programs, i
 | `streaming` | Spark Structured Streaming: Kafka → Redis (live metrics) + MinIO (raw Parquet) |
 | `batch` | Spark batch job over the data lake, re-run every 2 minutes (first run after ~1 minute) |
 | `dashboard` | Streamlit dashboard |
+| `kafka-ui`, `redisinsight` | Monitoring web UIs for Kafka and Redis |
 
 `kafka-init` and `minio-init` showing `Exited (0)` in `docker compose ps -a` is expected.
 
@@ -28,7 +29,21 @@ Then open:
 |---|---|
 | http://localhost:8501 | Dashboard |
 | http://localhost:4040 | Spark UI of the streaming job (micro-batches, timings, rows processed) |
+| http://localhost:8085 | Kafka UI |
+| http://localhost:5540 | RedisInsight |
 | http://localhost:9001 | MinIO Console (admin / password123) |
+
+### Monitoring
+
+Each layer of the pipeline has its own monitoring view:
+
+| Layer | Tool | What to look at |
+|---|---|---|
+| Ingestion | **Kafka UI** (8085) | Topics → `clickstream-events`: 4 partitions, message count growing, **Messages** tab shows live events (including bot bursts from `185.220.101.42`) |
+| Stream processing | **Spark UI** (4040) | **Structured Streaming** tab: input rate vs. processing rate and batch duration — if processing falls below input, the job is falling behind. Spark tracks its Kafka position in its own checkpoint, so Kafka UI shows no consumer group for it. |
+| Speed storage | **RedisInsight** (5540) | Pre-connected database `shopstream`: per-minute buckets `metrics:*` and `leaderboard:views:*` appearing and expiring, bot alerts in `alerts:bots`, per-IP counters `ip:reqs:*` |
+| Batch storage | **MinIO Console** (9001) | `shopstream-raw/events_v2/` Parquet files partitioned by `year/month/day`; batch results in `shopstream-analytics` |
+| Serving | **Dashboard** (8501) | Live KPIs, bot alerts and batch figures |
 
 ### Watching the programs (4 terminals)
 
