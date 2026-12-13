@@ -15,6 +15,13 @@ TOPIC_NAME = "clickstream-events"
 REDIS_HOST = "localhost"
 REDIS_PORT = 6379
 
+# An IP making more than this many requests within one clock minute is flagged as a bot.
+BOT_REQUESTS_PER_MINUTE = 100
+# Per-IP minute counters only need to live until that minute is over.
+IP_COUNTER_TTL_SECONDS = 120
+# How long a bot alert stays on the dashboard after the IP's last offending minute.
+BOT_ALERT_TTL_SECONDS = 300
+
 EVENT_SCHEMA = StructType([
     StructField("event_id", StringType(), False),
     StructField("timestamp", StringType(), False),
@@ -25,6 +32,39 @@ EVENT_SCHEMA = StructType([
     StructField("price", DoubleType(), True),
     StructField("ip_address", StringType(), False),
 ])
+
+
+def detect_bots(r, ip_minute_counts):
+    """Add this batch's requests to per-IP, per-minute counters in Redis and flag IPs over the limit.
+
+    Counting per minute in Redis (rather than per micro-batch) means a burst split across two
+    micro-batches, or a bot spreading its requests over the minute, is still caught.
+
+    ip_minute_counts: iterable of (ip, minute, count), where minute is a string like "202612131432".
+    Returns the set of IPs flagged in this batch.
+    """
+    pipe = r.pipeline()
+    ips = []
+    for ip, minute, cnt in ip_minute_counts:
+        key = f"ip:reqs:{minute}:{ip}"
+        pipe.incrby(key, cnt)
+        pipe.expire(key, IP_COUNTER_TTL_SECONDS)
+        ips.append(ip)
+    totals = pipe.execute()[0::2]  # every other result is an INCRBY total
+
+    flagged = {}
+    for ip, total in zip(ips, totals, strict=True):
+        if total > BOT_REQUESTS_PER_MINUTE:
+            flagged[ip] = max(total, flagged.get(ip, 0))
+
+    if flagged:
+        pipe = r.pipeline()
+        for ip, total in flagged.items():
+            pipe.hset("alerts:bots", ip, f"SUSPECTED_BOT_SCRAPER ({total} reqs/min)")
+        pipe.expire("alerts:bots", BOT_ALERT_TTL_SECONDS)
+        pipe.execute()
+
+    return set(flagged)
 
 
 def write_speed_metrics_to_redis(batch_df, batch_id):
@@ -63,16 +103,17 @@ def write_speed_metrics_to_redis(batch_df, batch_id):
             pipe.expire(f"prod:views:{pid}", 600)
     pipe.expire("leaderboard:views:5m", 300)
 
-    ip_counts = batch_df.groupBy("ip_address").count().filter(col("count") > 100).collect()
-    for row in ip_counts:
-        bot_ip = row["ip_address"]
-        req_cnt = row["count"]
-        pipe.hset("alerts:bots", bot_ip, f"SUSPECTED_BOT_SCRAPER ({req_cnt} reqs)")
-        pipe.expire("alerts:bots", 300)
-
     pipe.execute()
+
+    ip_minute_counts = (
+        batch_df.groupBy("ip_address", date_format(col("event_ts"), "yyyyMMddHHmm").alias("minute"))
+        .count()
+        .collect()
+    )
+    bots = detect_bots(r, ((row["ip_address"], row["minute"], row["count"]) for row in ip_minute_counts))
+
     batch_df.unpersist()
-    print(f"[Batch {batch_id}] Updated Redis: views={views}, carts={carts}, checkouts={checkouts}")
+    print(f"[Batch {batch_id}] Updated Redis: views={views}, carts={carts}, checkouts={checkouts}, bots={bots or '-'}")
 
 
 def main():
