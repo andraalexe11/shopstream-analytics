@@ -1,6 +1,6 @@
 import os
 
-from pyspark.sql import SparkSession
+from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql.functions import broadcast, col, countDistinct
 from pyspark.sql.functions import round as spark_round
 from pyspark.sql.functions import sum as spark_sum
@@ -13,6 +13,44 @@ if os.name == "nt":
 CATALOG_PATH = "data/reference/product_catalog.csv"
 RAW_LAKE_PATH = "s3a://shopstream-raw/events_v2"
 ANALYTICS_OUT_PATH = "s3a://shopstream-analytics"
+
+
+def compute_category_kpis(events_df: DataFrame, catalog_df: DataFrame) -> DataFrame:
+    """Revenue, gross margin and completed orders per product category, from checkout_success events."""
+    # Broadcast hash join: the catalog is a small dimension table, so every worker gets a full copy
+    # and the large event table never has to be shuffled.
+    enriched_df = events_df.dropDuplicates(["event_id"]).join(broadcast(catalog_df), on="product_id", how="inner")
+
+    return (
+        enriched_df.filter(col("event_type") == "checkout_success")
+        .withColumn("gross_margin", col("retail_price") - col("base_cost"))
+        .groupBy("category")
+        .agg(
+            spark_round(spark_sum("retail_price"), 2).alias("total_revenue"),
+            spark_round(spark_sum("gross_margin"), 2).alias("total_margin"),
+            countDistinct("event_id").alias("completed_orders"),
+        )
+        .orderBy(col("total_revenue").desc())
+    )
+
+
+def compute_funnel(events_df: DataFrame) -> tuple[int, int, float]:
+    """Cart abandonment: the share of sessions with an add_to_cart that never reached checkout_success.
+
+    Returns (cart_sessions, checkout_sessions, abandonment_rate_pct), where checkout_sessions counts
+    only sessions that also added to cart.
+    """
+
+    def sessions_with(event_type):
+        return events_df.filter(col("event_type") == event_type).select("session_id").distinct()
+
+    cart = sessions_with("add_to_cart")
+    cart_sessions = cart.count()
+    checkout_sessions = cart.intersect(sessions_with("checkout_success")).count()
+    abandonment_rate = (
+        round(((cart_sessions - checkout_sessions) / cart_sessions) * 100, 2) if cart_sessions > 0 else 0.0
+    )
+    return cart_sessions, checkout_sessions, abandonment_rate
 
 
 def main():
@@ -33,37 +71,12 @@ def main():
     events_df = spark.read.parquet(RAW_LAKE_PATH)
     catalog_df = spark.read.option("header", "true").option("inferSchema", "true").csv(CATALOG_PATH)
 
-    # Broadcast Hash Join (Fact Stream + Small Dimension Catalog)
-    enriched_df = events_df.join(broadcast(catalog_df), on="product_id", how="inner")
-
-    # 1. Venituri si marja bruta pe categorie (doar checkout_success)
-    category_kpis = (
-        enriched_df.filter(col("event_type") == "checkout_success")
-        .withColumn("gross_margin", col("retail_price") - col("base_cost"))
-        .groupBy("category")
-        .agg(
-            spark_round(spark_sum("retail_price"), 2).alias("total_revenue"),
-            spark_round(spark_sum("gross_margin"), 2).alias("total_margin"),
-            countDistinct("event_id").alias("completed_orders"),
-        )
-        .orderBy(col("total_revenue").desc())
-    )
-
+    category_kpis = compute_category_kpis(events_df, catalog_df)
     category_kpis.show()
     category_kpis.write.mode("overwrite").parquet(f"{ANALYTICS_OUT_PATH}/category_kpis")
 
-    # 2. Rata de abandon a cosului (sesiuni cu add_to_cart fara checkout_success)
-    def sessions_with(event_type):
-        return events_df.filter(col("event_type") == event_type).select("session_id").distinct().count()
-
-    cart_sessions = sessions_with("add_to_cart")
-    checkout_sessions = sessions_with("checkout_success")
-    abandonment_rate = (
-        round(((cart_sessions - checkout_sessions) / cart_sessions) * 100, 2) if cart_sessions > 0 else 0.0
-    )
-
     summary_df = spark.createDataFrame(
-        [(cart_sessions, checkout_sessions, abandonment_rate)],
+        [compute_funnel(events_df)],
         ["cart_sessions", "checkout_sessions", "abandonment_rate_pct"],
     )
     summary_df.show()
