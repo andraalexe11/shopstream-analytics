@@ -1,31 +1,99 @@
 # ShopStream Analytics (Lambda Architecture)
 
-## Setup
-1. Create virtual environment and install dependencies:
+## Quick start: everything in Docker (recommended)
+
+Requires Docker Desktop running, with at least 4–5 GB of memory (Settings → Resources).
+
+```bash
+docker compose up -d --build
+```
+
+The first build takes several minutes (it downloads Java, PySpark and the Spark connector jars); later starts are fast.
+This one command starts the infrastructure **and** all four pipeline programs, in the right order:
+
+| Container | What it does |
+|---|---|
+| `kafka`, `redis`, `minio` | Message broker, speed-layer store, data lake |
+| `kafka-init`, `minio-init` | One-shot setup: create the Kafka topic and the MinIO buckets, then exit |
+| `producer` | Simulated shopper clickstream (plus periodic bot bursts) → Kafka |
+| `streaming` | Spark Structured Streaming: Kafka → Redis (live metrics) + MinIO (raw Parquet) |
+| `batch` | Spark batch job over the data lake, re-run every 2 minutes (first run after ~1 minute) |
+| `dashboard` | Streamlit dashboard |
+
+`kafka-init` and `minio-init` showing `Exited (0)` in `docker compose ps -a` is expected.
+
+Then open:
+
+| URL | What |
+|---|---|
+| http://localhost:8501 | Dashboard |
+| http://localhost:4040 | Spark UI of the streaming job (micro-batches, timings, rows processed) |
+| http://localhost:9001 | MinIO Console (admin / password123) |
+
+### Watching the programs (4 terminals)
+
+The programs run in the background; to follow each one's output like before, open 4 terminals in the project folder:
+
+| Terminal | Command |
+|---|---|
+| 1 – Streaming | `docker compose logs -f streaming` |
+| 2 – Producer | `docker compose logs -f producer` |
+| 3 – Batch | `docker compose logs -f batch` |
+| 4 – Dashboard | `docker compose logs -f dashboard` |
+
+`Ctrl+C` in these terminals only stops *watching*; the programs keep running.
+To follow everything in one terminal: `docker compose logs -f streaming producer batch dashboard`.
+Docker Desktop also shows each container's logs (click the container → **Logs**).
+
+### Stopping
+
+```bash
+docker compose stop   # pause everything, keep the data
+docker compose down   # stop and delete everything, including Kafka, Redis and MinIO data
+```
+
+After changing Python code, rebuild with `docker compose up -d --build`.
+
+## Alternative: run the programs by hand (development)
+
+Useful when editing a program. The scripts connect to `localhost` by default.
+
+1. Create a virtual environment and install dependencies:
+
    ```bash
    python -m venv venv
-   venv\Scripts\activate      # Windows
-   # source venv/bin/activate  # Mac/Linux
+   source venv/bin/activate       # Mac/Linux
+   # venv\Scripts\activate        # Windows
    pip install -r requirements.txt
+   ```
 
-   
-2. Start Docker infrastructure (requires Docker Desktop running):
+2. Start only the infrastructure:
 
-    ```bash
-    docker compose up -d
-    ```
+   ```bash
+   docker compose up -d kafka redis minio kafka-init minio-init
+   ```
 
-3. The `minio-init` service creates the `shopstream-raw` and `shopstream-analytics` buckets automatically
-   and then exits (status `Exited (0)` in `docker compose ps -a` is expected). You can browse them in the
-   MinIO Console at http://localhost:9001 (admin / password123).
+3. (Windows only) Ensure winutils.exe and hadoop.dll exist in C:\hadoop\bin.
 
-4. (Windows only) Ensure winutils.exe and hadoop.dll exist in C:\hadoop\bin.
+4. Run each program in its own terminal (with the venv active):
 
-5. Run Pipeline (4 Terminals)
-Terminal 1 (Streaming): python src/streaming/spark_streaming_job.py
+   | Terminal | Command |
+   |---|---|
+   | 1 – Streaming | `python src/streaming/spark_streaming_job.py` |
+   | 2 – Producer | `python src/generator/clickstream_producer.py` |
+   | 3 – Batch (after ~30 s) | `python src/batch/spark_batch_enrichment.py` |
+   | 4 – Dashboard | `streamlit run src/dashboard/app.py` |
 
-Terminal 2 (Producer): python src/generator/clickstream_producer.py
+   You can also mix both modes, e.g. `docker compose stop producer`, then run the producer by hand.
 
-Terminal 3 (Batch - run after ~30s): python src/batch/spark_batch_enrichment.py
+5. If the streaming job fails with Kafka offset errors after a `docker compose down`, delete its old checkpoints:
+   `rm -rf /tmp/spark-checkpoints`.
 
-Terminal 4 (Dashboard): streamlit run src/dashboard/app.py
+## Development checks
+
+```bash
+pip install -r requirements-dev.txt
+ruff check . && pytest -q
+```
+
+The same checks run in GitHub Actions on every push and pull request.

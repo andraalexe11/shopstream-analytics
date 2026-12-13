@@ -13,6 +13,8 @@ if os.name == "nt":
 CATALOG_PATH = "data/reference/product_catalog.csv"
 RAW_LAKE_PATH = "s3a://shopstream-raw/events_v2"
 ANALYTICS_OUT_PATH = "s3a://shopstream-analytics"
+# Default is for running on the host; docker-compose overrides it with the service name.
+S3_ENDPOINT = os.getenv("S3_ENDPOINT", "http://localhost:9000")
 
 
 def compute_category_kpis(events_df: DataFrame, catalog_df: DataFrame) -> DataFrame:
@@ -59,7 +61,7 @@ def main():
         .appName("ShopStream-Batch-Enrichment")
         .master("local[*]")
         .config("spark.jars.packages", "org.apache.hadoop:hadoop-aws:3.4.1")
-        .config("spark.hadoop.fs.s3a.endpoint", "http://localhost:9000")
+        .config("spark.hadoop.fs.s3a.endpoint", S3_ENDPOINT)
         .config("spark.hadoop.fs.s3a.access.key", "admin")
         .config("spark.hadoop.fs.s3a.secret.key", "password123")
         .config("spark.hadoop.fs.s3a.path.style.access", "true")
