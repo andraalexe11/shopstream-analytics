@@ -1,3 +1,4 @@
+import os
 import sys
 import time
 from datetime import UTC, datetime
@@ -20,7 +21,11 @@ from src.live_metrics import (  # noqa: E402
 st.set_page_config(page_title="ShopStream Live & Batch Analytics", layout="wide")
 st.title("ShopStream — E-Commerce Clickstream Analytics")
 
-r = redis.Redis(host="localhost", port=6379, decode_responses=True)
+# Defaults are for running on the host; docker-compose overrides them with service names.
+REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
+S3_ENDPOINT = os.getenv("S3_ENDPOINT", "http://localhost:9000")
+
+r = redis.Redis(host=REDIS_HOST, port=6379, decode_responses=True)
 now = datetime.now(UTC)
 
 st.header("1. Real-Time Speed Layer (Redis)")
@@ -71,7 +76,7 @@ st.header("2. Historical Batch Layer (MinIO Data Lake + PySpark)")
 storage_opts = {
     "key": "admin",
     "secret": "password123",
-    "client_kwargs": {"endpoint_url": "http://localhost:9000"},
+    "client_kwargs": {"endpoint_url": S3_ENDPOINT},
 }
 
 try:

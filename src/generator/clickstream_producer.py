@@ -1,5 +1,6 @@
 import csv
 import json
+import os
 import random
 import time
 import uuid
@@ -10,7 +11,8 @@ from kafka import KafkaProducer
 
 fake = Faker()
 
-KAFKA_BOOTSTRAP = "localhost:9092"
+# Defaults are for running on the host; docker-compose overrides them with service names.
+KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "localhost:9092")
 TOPIC_NAME = "clickstream-events"
 CATALOG_PATH = "data/reference/product_catalog.csv"
 

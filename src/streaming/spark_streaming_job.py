@@ -17,10 +17,13 @@ if os.name == "nt":
     os.environ["HADOOP_HOME"] = r"C:\hadoop"
     os.environ["PATH"] += r";C:\hadoop\bin"
 
-KAFKA_BOOTSTRAP = "localhost:9092"
+# Defaults are for running on the host; docker-compose overrides them with service names.
+KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "localhost:9092")
 TOPIC_NAME = "clickstream-events"
-REDIS_HOST = "localhost"
-REDIS_PORT = 6379
+REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
+REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
+S3_ENDPOINT = os.getenv("S3_ENDPOINT", "http://localhost:9000")
+CHECKPOINT_DIR = os.getenv("CHECKPOINT_DIR", "/tmp/spark-checkpoints")
 
 # An IP making more than this many requests within one clock minute is flagged as a bot.
 BOT_REQUESTS_PER_MINUTE = 100
@@ -134,7 +137,7 @@ def main():
         .config("spark.sql.shuffle.partitions", "4")
         # Minute buckets in Redis and the date partitions in the lake are UTC, whatever the machine's zone.
         .config("spark.sql.session.timeZone", "UTC")
-        .config("spark.hadoop.fs.s3a.endpoint", "http://localhost:9000")
+        .config("spark.hadoop.fs.s3a.endpoint", S3_ENDPOINT)
         .config("spark.hadoop.fs.s3a.access.key", "admin")
         .config("spark.hadoop.fs.s3a.secret.key", "password123")
         .config("spark.hadoop.fs.s3a.path.style.access", "true")
@@ -166,7 +169,7 @@ def main():
         parsed_stream.writeStream
         .foreachBatch(write_speed_metrics_to_redis)
         .trigger(processingTime="2 seconds")
-        .option("checkpointLocation", "/tmp/spark-checkpoints/speed_v2")
+        .option("checkpointLocation", f"{CHECKPOINT_DIR}/speed_v2")
         .start()
     )
 
@@ -181,7 +184,7 @@ def main():
         lake_df.writeStream
         .format("parquet")
         .option("path", "s3a://shopstream-raw/events_v2")
-        .option("checkpointLocation", "/tmp/spark-checkpoints/lake_v2")
+        .option("checkpointLocation", f"{CHECKPOINT_DIR}/lake_v2")
         .partitionBy("year", "month", "day")
         .trigger(processingTime="15 seconds")
         .start()

@@ -59,3 +59,131 @@ services:
       MC_HOST_lake: http://admin:password123@minio:9000
     command: ["mb", "--ignore-existing", "lake/shopstream-raw", "lake/shopstream-analytics"]
     restart: on-failure
+
+  # One-shot setup: creates the Kafka topic up front, so the streaming job can start before the producer
+  # (on a fresh Kafka the topic would otherwise only appear with the first produced event).
+  kafka-init:
+    image: apache/kafka:3.7.1
+    container_name: shopstream-kafka-init
+    depends_on:
+      - kafka
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --list >/dev/null 2>&1; do
+          echo "Waiting for Kafka..."; sleep 2
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists \
+          --topic clickstream-events --partitions 4 --replication-factor 1
+        echo "Topic clickstream-events is ready."
+
+  # ---- Monitoring ----
+
+  # Web UI for Kafka: topics, partitions, live messages and consumer lag.
+  kafka-ui:
+    image: kafbat/kafka-ui:latest
+    container_name: shopstream-kafka-ui
+    ports:
+      - "8085:8080" # 8080 on the host is often taken by other tools
+    environment:
+      KAFKA_CLUSTERS_0_NAME: shopstream
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+    depends_on:
+      - kafka
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # Web UI for Redis: live counters, sliding-window buckets and bot alerts, pre-connected to our Redis.
+  redisinsight:
+    image: redis/redisinsight:latest
+    container_name: shopstream-redisinsight
+    ports:
+      - "5540:5540"
+    environment:
+      RI_REDIS_HOST: redis
+      RI_REDIS_PORT: "6379"
+      RI_REDIS_ALIAS: shopstream
+      RI_ACCEPT_TERMS_AND_CONDITIONS: "true"
+    depends_on:
+      - redis
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # ---- Pipeline programs: all built from the Dockerfile; each container runs one of them. ----
+
+  producer:
+    build: .
+    image: shopstream-app
+    container_name: shopstream-producer
+    command: ["python", "src/generator/clickstream_producer.py"]
+    environment:
+      KAFKA_BOOTSTRAP: kafka:29092
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  streaming:
+    build: .
+    image: shopstream-app
+    container_name: shopstream-streaming
+    command: ["python", "src/streaming/spark_streaming_job.py"]
+    environment:
+      KAFKA_BOOTSTRAP: kafka:29092
+      REDIS_HOST: redis
+      S3_ENDPOINT: http://minio:9000
+      CHECKPOINT_DIR: /tmp/spark-checkpoints
+    ports:
+      - "4040:4040" # Spark UI: micro-batches, timings, rows processed
+    depends_on:
+      producer:
+        condition: service_started
+      redis:
+        condition: service_started
+      kafka-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Re-runs the batch job every 2 minutes. The first run waits a minute for the data lake to fill;
+  # a run that finds no data yet just fails and is retried on the next cycle.
+  batch:
+    build: .
+    image: shopstream-app
+    container_name: shopstream-batch
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        sleep 60
+        while true; do
+          echo "=== Batch run started at $$(date -u +%H:%M:%S) UTC ==="
+          python src/batch/spark_batch_enrichment.py || echo "Batch run failed (no data in the lake yet?)"
+          sleep 120
+        done
+    environment:
+      S3_ENDPOINT: http://minio:9000
+    depends_on:
+      producer:
+        condition: service_started
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  dashboard:
+    build: .
+    image: shopstream-app
+    container_name: shopstream-dashboard
+    command: ["streamlit", "run", "src/dashboard/app.py", "--server.address=0.0.0.0", "--server.headless=true"]
+    environment:
+      REDIS_HOST: redis
+      S3_ENDPOINT: http://minio:9000
+    ports:
+      - "8501:8501"
+    depends_on:
+      - redis
+    restart: unless-stopped

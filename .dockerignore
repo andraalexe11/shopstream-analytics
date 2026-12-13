@@ -1,0 +1,12 @@
+venv/
+.git/
+.github/
+.vscode/
+tests/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+spark-warehouse/
+derby.log
+.DS_Store
