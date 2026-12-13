@@ -73,16 +73,20 @@ def main():
     events_df = spark.read.parquet(RAW_LAKE_PATH)
     catalog_df = spark.read.option("header", "true").option("inferSchema", "true").csv(CATALOG_PATH)
 
-    category_kpis = compute_category_kpis(events_df, catalog_df)
-    category_kpis.show()
-    category_kpis.write.mode("overwrite").parquet(f"{ANALYTICS_OUT_PATH}/category_kpis")
-
+    # Compute both results in full before writing either. An overwrite deletes the previous results first, so
+    # the dashboard has nothing to read until the write finishes: keep that gap down to the (tiny) writes alone.
+    kpis_plan = compute_category_kpis(events_df, catalog_df)
+    category_kpis = spark.createDataFrame(kpis_plan.collect(), kpis_plan.schema)  # schema: works with 0 rows too
     summary_df = spark.createDataFrame(
         [compute_funnel(events_df)],
         ["cart_sessions", "checkout_sessions", "abandonment_rate_pct"],
     )
+    category_kpis.show()
     summary_df.show()
-    summary_df.write.mode("overwrite").parquet(f"{ANALYTICS_OUT_PATH}/funnel_summary")
+
+    # One file per result: they hold a handful of rows.
+    category_kpis.coalesce(1).write.mode("overwrite").parquet(f"{ANALYTICS_OUT_PATH}/category_kpis")
+    summary_df.coalesce(1).write.mode("overwrite").parquet(f"{ANALYTICS_OUT_PATH}/funnel_summary")
 
     spark.stop()
 
