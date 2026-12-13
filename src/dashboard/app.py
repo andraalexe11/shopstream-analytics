@@ -1,26 +1,43 @@
+import sys
 import time
+from datetime import UTC, datetime
+from pathlib import Path
 
 import pandas as pd
 import plotly.express as px
 import redis
 import streamlit as st
 
+# Lets `streamlit run src/dashboard/app.py` import shared modules from the project root.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from src.live_metrics import (  # noqa: E402
+    KPI_WINDOW_MINUTES,
+    LEADERBOARD_WINDOW_MINUTES,
+    read_counts,
+    read_top_products,
+)
+
 st.set_page_config(page_title="ShopStream Live & Batch Analytics", layout="wide")
 st.title("ShopStream — E-Commerce Clickstream Analytics")
 
 r = redis.Redis(host="localhost", port=6379, decode_responses=True)
+now = datetime.now(UTC)
 
 st.header("1. Real-Time Speed Layer (Redis)")
 
-views = int(r.get("metrics:live:views") or 0)
-carts = int(r.get("metrics:live:add_to_cart") or 0)
-checkouts = int(r.get("metrics:live:checkout_success") or 0)
-bots_blocked = int(r.get("metrics:live:bot_requests_blocked") or 0)
+kpis = read_counts(r, now)
+views = kpis["views"]
+carts = kpis["add_to_cart"]
+checkouts = kpis["checkout_success"]
+bots_blocked = kpis["bot_requests_blocked"]
 conv_rate = round((checkouts / views) * 100, 2) if views > 0 else 0.0
 
-st.caption("KPIs count real shopper traffic only; requests from flagged bot IPs are excluded.")
+st.caption(
+    f"Sliding window: last {KPI_WINDOW_MINUTES} minutes. "
+    "KPIs count real shopper traffic only; requests from flagged bot IPs are excluded."
+)
 c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("Live Views", views)
+c1.metric("Views", views)
 c2.metric("Add to Cart", carts)
 c3.metric("Completed Checkouts", checkouts)
 c4.metric("Conversion Rate (%)", f"{conv_rate}%")
@@ -29,8 +46,8 @@ c5.metric("Blocked Bot Requests", bots_blocked)
 col_left, col_right = st.columns(2)
 
 with col_left:
-    st.subheader("Top 5 Viewed Products (5-Min Sliding Window)")
-    top_prods = r.zrevrange("leaderboard:views:5m", 0, 4, withscores=True)
+    st.subheader(f"Top 5 Viewed Products (last {LEADERBOARD_WINDOW_MINUTES} min, sliding)")
+    top_prods = read_top_products(r, now)
     if top_prods:
         df_top = pd.DataFrame(top_prods, columns=["Product ID", "Views"])
         fig_top = px.bar(df_top, x="Product ID", y="Views", color="Product ID")

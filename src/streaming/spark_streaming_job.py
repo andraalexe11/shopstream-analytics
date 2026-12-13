@@ -1,9 +1,16 @@
 import os
+import sys
+from collections import Counter
+from pathlib import Path
 
 import redis
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import col, date_format, from_json, to_timestamp
 from pyspark.sql.types import DoubleType, StringType, StructField, StructType
+
+# Lets `python src/streaming/spark_streaming_job.py` import shared modules from the project root.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from src.live_metrics import record_counts, record_product_views  # noqa: E402
 
 # Spark on Windows needs winutils.exe; other platforms don't.
 if os.name == "nt":
@@ -75,58 +82,43 @@ def write_speed_metrics_to_redis(batch_df, batch_id):
     batch_df.persist()
     r = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
 
+    # Every speed-layer count is bucketed by the event's UTC minute (see src/live_metrics.py).
+    minute = date_format(col("event_ts"), "yyyyMMddHHmm").alias("minute")
+
     # 1. Bot detection runs first, so a bot's traffic can be kept out of the KPIs in the same batch.
-    ip_minute_counts = (
-        batch_df.groupBy("ip_address", date_format(col("event_ts"), "yyyyMMddHHmm").alias("minute"))
-        .count()
-        .collect()
-    )
+    ip_minute_counts = batch_df.groupBy("ip_address", minute).count().collect()
     flagged_now = detect_bots(r, ((row["ip_address"], row["minute"], row["count"]) for row in ip_minute_counts))
     # Block IPs flagged in this batch and IPs still on the alert list from earlier batches.
     blocked_ips = sorted(flagged_now | set(r.hkeys("alerts:bots")))
 
     # 2. Split off blocked traffic: it is counted separately and excluded from every KPI below.
     is_blocked = col("ip_address").isin(blocked_ips)
-    blocked = batch_df.filter(is_blocked).count() if blocked_ips else 0
+    blocked_rows = batch_df.filter(is_blocked).groupBy(minute).count().collect() if blocked_ips else []
     clean_df = batch_df.filter(~is_blocked) if blocked_ips else batch_df
 
-    pipe = r.pipeline()
-    pipe.incrby("metrics:live:bot_requests_blocked", blocked)
-    pipe.expire("metrics:live:bot_requests_blocked", 3600)
+    # 3. Per-minute KPI counts for real shopper traffic, plus blocked bot requests.
+    kpi_rows = clean_df.groupBy("event_type", minute).count().collect()
+    metric_for_event = {"view": "views", "add_to_cart": "add_to_cart", "checkout_success": "checkout_success"}
+    counts = [
+        (metric_for_event[row["event_type"]], row["minute"], row["count"])
+        for row in kpi_rows
+        if row["event_type"] in metric_for_event
+    ]
+    counts += [("bot_requests_blocked", row["minute"], row["count"]) for row in blocked_rows]
+    record_counts(r, counts)
 
-    event_counts = {row["event_type"]: row["count"] for row in clean_df.groupBy("event_type").count().collect()}
-    views = event_counts.get("view", 0)
-    carts = event_counts.get("add_to_cart", 0)
-    checkouts = event_counts.get("checkout_success", 0)
-
-    pipe.incrby("metrics:live:views", views)
-    pipe.incrby("metrics:live:add_to_cart", carts)
-    pipe.incrby("metrics:live:checkout_success", checkouts)
-    pipe.expire("metrics:live:views", 3600)
-    pipe.expire("metrics:live:add_to_cart", 3600)
-    pipe.expire("metrics:live:checkout_success", 3600)
-
-    prod_views = (
-        clean_df.filter(col("event_type") == "view")
-        .groupBy("product_id")
-        .count()
-        .collect()
-    )
-    for row in prod_views:
-        pid = row["product_id"]
-        cnt = row["count"]
-        if pid:
-            pipe.zincrby("leaderboard:views:5m", cnt, pid)
-            pipe.hincrby(f"prod:views:{pid}", "views", cnt)
-            pipe.expire(f"prod:views:{pid}", 600)
-    pipe.expire("leaderboard:views:5m", 300)
-
-    pipe.execute()
+    # 4. Per-minute product views for the sliding-window leaderboard.
+    view_rows = clean_df.filter(col("event_type") == "view").groupBy("product_id", minute).count().collect()
+    record_product_views(r, ((row["product_id"], row["minute"], row["count"]) for row in view_rows))
 
     batch_df.unpersist()
+    totals = Counter()
+    for metric, _, cnt in counts:
+        totals[metric] += cnt
     print(
-        f"[Batch {batch_id}] Updated Redis: views={views}, carts={carts}, checkouts={checkouts}, "
-        f"blocked_bot_requests={blocked}, flagged_now={sorted(flagged_now) or '-'}"
+        f"[Batch {batch_id}] Updated Redis: views={totals['views']}, carts={totals['add_to_cart']}, "
+        f"checkouts={totals['checkout_success']}, blocked_bot_requests={totals['bot_requests_blocked']}, "
+        f"flagged_now={sorted(flagged_now) or '-'}"
     )
 
 
@@ -140,6 +132,8 @@ def main():
         .config("spark.jars.packages", packages)
         # One per Kafka partition; the default of 200 is far too many for a single machine.
         .config("spark.sql.shuffle.partitions", "4")
+        # Minute buckets in Redis and the date partitions in the lake are UTC, whatever the machine's zone.
+        .config("spark.sql.session.timeZone", "UTC")
         .config("spark.hadoop.fs.s3a.endpoint", "http://localhost:9000")
         .config("spark.hadoop.fs.s3a.access.key", "admin")
         .config("spark.hadoop.fs.s3a.secret.key", "password123")
