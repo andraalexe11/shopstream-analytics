@@ -66,6 +66,15 @@ def test_session_follows_funnel(catalog, _run):
         assert len({e[field] for e in events}) == 1
 
 
+def test_session_ids_do_not_collide(catalog):
+    # With the old random 1000-9999 ids, 10,000 sessions would collide thousands of times.
+    shopper_ids = {build_session_events(catalog)[0]["session_id"] for _ in range(10_000)}
+    bot_ids = {e["session_id"] for e in build_bot_burst(catalog)}
+    assert len(shopper_ids) == 10_000
+    assert len(bot_ids) == BOT_BURST_SIZE
+    assert shopper_ids.isdisjoint(bot_ids)
+
+
 def test_bot_burst_comes_from_one_ip(catalog):
     burst = build_bot_burst(catalog)
     assert len(burst) == BOT_BURST_SIZE

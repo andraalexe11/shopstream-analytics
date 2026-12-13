@@ -47,3 +47,15 @@ services:
       resources:
         limits:
           memory: 512M
+
+  # One-shot setup: creates the data lake buckets, then exits. The image has no shell, so instead of a
+  # wait loop it relies on restart: on-failure to retry until MinIO accepts connections.
+  minio-init:
+    image: cgr.dev/chainguard/minio-client:latest
+    container_name: shopstream-minio-init
+    depends_on:
+      - minio
+    environment:
+      MC_HOST_lake: http://admin:password123@minio:9000
+    command: ["mb", "--ignore-existing", "lake/shopstream-raw", "lake/shopstream-analytics"]
+    restart: on-failure

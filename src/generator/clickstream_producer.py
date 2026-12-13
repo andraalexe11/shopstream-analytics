@@ -37,9 +37,15 @@ def build_event(session_id: str, user_id: str, product: dict, event_type: str, i
     }
 
 
+def new_session_id() -> str:
+    # Random numbers from a small range collide quickly and merge different shoppers into one
+    # "session", which skews the batch layer's per-session funnel metrics. UUIDs don't collide.
+    return f"sess_{uuid.uuid4().hex}"
+
+
 def build_session_events(catalog: list[dict]) -> list[dict]:
     """One shopper session: always a view, then maybe add_to_cart, then checkout or removal."""
-    session_id = f"sess_{random.randint(1000, 9999)}"
+    session_id = new_session_id()
     user_id = f"usr_{random.randint(100, 999)}"
     ip = fake.ipv4_public()
     product = random.choice(catalog)
@@ -60,7 +66,7 @@ def build_session_events(catalog: list[dict]) -> list[dict]:
 def build_bot_burst(catalog: list[dict], bot_ip: str = BOT_IP, size: int = BOT_BURST_SIZE) -> list[dict]:
     """A scraping spike: many product views from a single IP in a very short time."""
     return [
-        build_event(f"sess_{random.randint(9000, 9999)}", "usr_000", random.choice(catalog), "view", bot_ip)
+        build_event(new_session_id(), "usr_000", random.choice(catalog), "view", bot_ip)
         for _ in range(size)
     ]
 

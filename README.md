@@ -13,13 +13,11 @@
 
     ```bash
     docker compose up -d
+    ```
 
-
-3. Open MinIO Console at http://localhost:9001 (admin / password123) and create two buckets:
-
-shopstream-raw
-
-shopstream-analytics
+3. The `minio-init` service creates the `shopstream-raw` and `shopstream-analytics` buckets automatically
+   and then exits (status `Exited (0)` in `docker compose ps -a` is expected). You can browse them in the
+   MinIO Console at http://localhost:9001 (admin / password123).
 
 4. (Windows only) Ensure winutils.exe and hadoop.dll exist in C:\hadoop\bin.
 
