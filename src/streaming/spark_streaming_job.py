@@ -29,6 +29,8 @@ def write_speed_metrics_to_redis(batch_df, batch_id):
     if batch_df.isEmpty():
         return
 
+    # The batch is aggregated several times below; cache it so it is computed once.
+    batch_df.persist()
     r = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
     pipe = r.pipeline()
 
@@ -67,6 +69,7 @@ def write_speed_metrics_to_redis(batch_df, batch_id):
         pipe.expire("alerts:bots", 300)
 
     pipe.execute()
+    batch_df.unpersist()
     print(f"[Batch {batch_id}] Updated Redis: views={views}, carts={carts}, checkouts={checkouts}")
 
 
@@ -78,6 +81,8 @@ def main():
         .appName("ShopStream-Streaming")
         .master("local[*]")
         .config("spark.jars.packages", packages)
+        # One per Kafka partition; the default of 200 is far too many for a single machine.
+        .config("spark.sql.shuffle.partitions", "4")
         .config("spark.hadoop.fs.s3a.endpoint", "http://localhost:9000")
         .config("spark.hadoop.fs.s3a.access.key", "admin")
         .config("spark.hadoop.fs.s3a.secret.key", "password123")
@@ -110,7 +115,7 @@ def main():
         parsed_stream.writeStream
         .foreachBatch(write_speed_metrics_to_redis)
         .trigger(processingTime="2 seconds")
-        .option("checkpointLocation", "/tmp/spark-checkpoints/speed")
+        .option("checkpointLocation", "/tmp/spark-checkpoints/speed_v2")
         .start()
     )
 
@@ -124,8 +129,8 @@ def main():
     lake_query = (
         lake_df.writeStream
         .format("parquet")
-        .option("path", "s3a://shopstream-raw/events")
-        .option("checkpointLocation", "/tmp/spark-checkpoints/lake")
+        .option("path", "s3a://shopstream-raw/events_v2")
+        .option("checkpointLocation", "/tmp/spark-checkpoints/lake_v2")
         .partitionBy("year", "month", "day")
         .trigger(processingTime="15 seconds")
         .start()

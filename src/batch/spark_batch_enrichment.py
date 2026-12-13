@@ -7,7 +7,7 @@ from pyspark.sql import SparkSession
 from pyspark.sql.functions import broadcast, col, countDistinct, round as spark_round, sum as spark_sum
 
 CATALOG_PATH = "data/reference/product_catalog.csv"
-RAW_LAKE_PATH = "s3a://shopstream-raw/events"
+RAW_LAKE_PATH = "s3a://shopstream-raw/events_v2"
 ANALYTICS_OUT_PATH = "s3a://shopstream-analytics"
 
 
