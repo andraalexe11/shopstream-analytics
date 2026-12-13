@@ -1,10 +1,14 @@
 import os
 
-os.environ["HADOOP_HOME"] = r"C:\hadoop"
-os.environ["PATH"] += r";C:\hadoop\bin"
-
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import broadcast, col, countDistinct, round as spark_round, sum as spark_sum
+from pyspark.sql.functions import broadcast, col, countDistinct
+from pyspark.sql.functions import round as spark_round
+from pyspark.sql.functions import sum as spark_sum
+
+# Spark on Windows needs winutils.exe; other platforms don't.
+if os.name == "nt":
+    os.environ["HADOOP_HOME"] = r"C:\hadoop"
+    os.environ["PATH"] += r";C:\hadoop\bin"
 
 CATALOG_PATH = "data/reference/product_catalog.csv"
 RAW_LAKE_PATH = "s3a://shopstream-raw/events_v2"
@@ -49,9 +53,14 @@ def main():
     category_kpis.write.mode("overwrite").parquet(f"{ANALYTICS_OUT_PATH}/category_kpis")
 
     # 2. Rata de abandon a cosului (sesiuni cu add_to_cart fara checkout_success)
-    cart_sessions = events_df.filter(col("event_type") == "add_to_cart").select("session_id").distinct().count()
-    checkout_sessions = events_df.filter(col("event_type") == "checkout_success").select("session_id").distinct().count()
-    abandonment_rate = round(((cart_sessions - checkout_sessions) / cart_sessions) * 100, 2) if cart_sessions > 0 else 0.0
+    def sessions_with(event_type):
+        return events_df.filter(col("event_type") == event_type).select("session_id").distinct().count()
+
+    cart_sessions = sessions_with("add_to_cart")
+    checkout_sessions = sessions_with("checkout_success")
+    abandonment_rate = (
+        round(((cart_sessions - checkout_sessions) / cart_sessions) * 100, 2) if cart_sessions > 0 else 0.0
+    )
 
     summary_df = spark.createDataFrame(
         [(cart_sessions, checkout_sessions, abandonment_rate)],

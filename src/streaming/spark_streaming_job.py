@@ -1,12 +1,14 @@
 import os
-os.environ["HADOOP_HOME"] = r"C:\hadoop"
-os.environ["PATH"] += r";C:\hadoop\bin"
+
 import redis
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import (
-    col, count, current_timestamp, date_format, from_json, to_timestamp, window
-)
+from pyspark.sql.functions import col, date_format, from_json, to_timestamp
 from pyspark.sql.types import DoubleType, StringType, StructField, StructType
+
+# Spark on Windows needs winutils.exe; other platforms don't.
+if os.name == "nt":
+    os.environ["HADOOP_HOME"] = r"C:\hadoop"
+    os.environ["PATH"] += r";C:\hadoop\bin"
 
 KAFKA_BOOTSTRAP = "localhost:9092"
 TOPIC_NAME = "clickstream-events"
@@ -90,7 +92,7 @@ def main():
         .config("spark.hadoop.fs.s3a.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem")
         .getOrCreate()
     )
-    
+
     spark.sparkContext.setLogLevel("WARN")
 
     raw_stream = (
@@ -111,7 +113,7 @@ def main():
         .dropDuplicates(["event_id"])
     )
 
-    speed_query = (
+    (
         parsed_stream.writeStream
         .foreachBatch(write_speed_metrics_to_redis)
         .trigger(processingTime="2 seconds")
@@ -126,7 +128,7 @@ def main():
         .withColumn("day", date_format(col("event_ts"), "dd"))
     )
 
-    lake_query = (
+    (
         lake_df.writeStream
         .format("parquet")
         .option("path", "s3a://shopstream-raw/events_v2")
