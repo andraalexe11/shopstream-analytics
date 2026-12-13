@@ -15,13 +15,16 @@ st.header("1. Real-Time Speed Layer (Redis)")
 views = int(r.get("metrics:live:views") or 0)
 carts = int(r.get("metrics:live:add_to_cart") or 0)
 checkouts = int(r.get("metrics:live:checkout_success") or 0)
+bots_blocked = int(r.get("metrics:live:bot_requests_blocked") or 0)
 conv_rate = round((checkouts / views) * 100, 2) if views > 0 else 0.0
 
-c1, c2, c3, c4 = st.columns(4)
+st.caption("KPIs count real shopper traffic only; requests from flagged bot IPs are excluded.")
+c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Live Views", views)
 c2.metric("Add to Cart", carts)
 c3.metric("Completed Checkouts", checkouts)
 c4.metric("Conversion Rate (%)", f"{conv_rate}%")
+c5.metric("Blocked Bot Requests", bots_blocked)
 
 col_left, col_right = st.columns(2)
 

@@ -74,9 +74,27 @@ def write_speed_metrics_to_redis(batch_df, batch_id):
     # The batch is aggregated several times below; cache it so it is computed once.
     batch_df.persist()
     r = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
-    pipe = r.pipeline()
 
-    event_counts = {row["event_type"]: row["count"] for row in batch_df.groupBy("event_type").count().collect()}
+    # 1. Bot detection runs first, so a bot's traffic can be kept out of the KPIs in the same batch.
+    ip_minute_counts = (
+        batch_df.groupBy("ip_address", date_format(col("event_ts"), "yyyyMMddHHmm").alias("minute"))
+        .count()
+        .collect()
+    )
+    flagged_now = detect_bots(r, ((row["ip_address"], row["minute"], row["count"]) for row in ip_minute_counts))
+    # Block IPs flagged in this batch and IPs still on the alert list from earlier batches.
+    blocked_ips = sorted(flagged_now | set(r.hkeys("alerts:bots")))
+
+    # 2. Split off blocked traffic: it is counted separately and excluded from every KPI below.
+    is_blocked = col("ip_address").isin(blocked_ips)
+    blocked = batch_df.filter(is_blocked).count() if blocked_ips else 0
+    clean_df = batch_df.filter(~is_blocked) if blocked_ips else batch_df
+
+    pipe = r.pipeline()
+    pipe.incrby("metrics:live:bot_requests_blocked", blocked)
+    pipe.expire("metrics:live:bot_requests_blocked", 3600)
+
+    event_counts = {row["event_type"]: row["count"] for row in clean_df.groupBy("event_type").count().collect()}
     views = event_counts.get("view", 0)
     carts = event_counts.get("add_to_cart", 0)
     checkouts = event_counts.get("checkout_success", 0)
@@ -89,7 +107,7 @@ def write_speed_metrics_to_redis(batch_df, batch_id):
     pipe.expire("metrics:live:checkout_success", 3600)
 
     prod_views = (
-        batch_df.filter(col("event_type") == "view")
+        clean_df.filter(col("event_type") == "view")
         .groupBy("product_id")
         .count()
         .collect()
@@ -105,15 +123,11 @@ def write_speed_metrics_to_redis(batch_df, batch_id):
 
     pipe.execute()
 
-    ip_minute_counts = (
-        batch_df.groupBy("ip_address", date_format(col("event_ts"), "yyyyMMddHHmm").alias("minute"))
-        .count()
-        .collect()
-    )
-    bots = detect_bots(r, ((row["ip_address"], row["minute"], row["count"]) for row in ip_minute_counts))
-
     batch_df.unpersist()
-    print(f"[Batch {batch_id}] Updated Redis: views={views}, carts={carts}, checkouts={checkouts}, bots={bots or '-'}")
+    print(
+        f"[Batch {batch_id}] Updated Redis: views={views}, carts={carts}, checkouts={checkouts}, "
+        f"blocked_bot_requests={blocked}, flagged_now={sorted(flagged_now) or '-'}"
+    )
 
 
 def main():
